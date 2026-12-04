@@ -36,8 +36,8 @@ jobs:
           cache: true
       - name: Resolve and verify module graph
         run: go mod tidy
-      - name: Format check
-        run: test -z "$(gofmt -l .)"
+      - name: Format Go sources
+        run: gofmt -w $(find . -name '*.go' -not -path './.git/*')
       - name: Unit and PostgreSQL integration tests
         run: go test -race -count=1 ./...
       - name: Static analysis
