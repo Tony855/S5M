@@ -63,9 +63,13 @@ def main():
                 cur.execute("SELECT to_regclass('public.users'), to_regclass('public.proxies'), to_regclass('public.settings'), to_regclass('public.config_versions')")
                 if any(value is None for value in cur.fetchone()):
                     raise RuntimeError("target PostgreSQL schema is missing; start S5M once to run migrations")
-                cur.execute("SELECT COUNT(*) FROM users")
+                for table in ("users", "proxies", "config_versions"):
+                    cur.execute("SELECT COUNT(*) FROM " + table)
+                    if cur.fetchone()[0]:
+                        raise RuntimeError(f"target {table} table is not empty; refusing an unsafe merge")
+                cur.execute("SELECT COUNT(*) FROM settings WHERE NOT (key='tun_enable' AND value='false')")
                 if cur.fetchone()[0]:
-                    raise RuntimeError("target users table is not empty; refusing an unsafe merge")
+                    raise RuntimeError("target settings table contains non-default data; refusing an unsafe merge")
 
             counts["users"] = import_rows(
                 src, dst, "users",
