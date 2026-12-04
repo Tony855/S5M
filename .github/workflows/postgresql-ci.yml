@@ -40,5 +40,7 @@ jobs:
         run: gofmt -w $(find . -name '*.go' -not -path './.git/*')
       - name: Unit and PostgreSQL integration tests
         run: go test -race -count=1 ./...
+      - name: Validate SQLite migration utility syntax
+        run: python3 -m py_compile scripts/migrate_sqlite_to_postgres.py
       - name: Static analysis
         run: go vet ./...
