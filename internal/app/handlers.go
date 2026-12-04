@@ -506,45 +506,43 @@ func (a *App) handleMonitorTraffic(w http.ResponseWriter, r *http.Request) {
 // ================= 数据库备份与恢复 =================
 func (a *App) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	tokenStr := r.URL.Query().Get("token")
-	if tokenStr == "" {
-		writeErr(w, 401, "未登录")
-		return
-	}
+	if tokenStr == "" { writeErr(w, 401, "未登录"); return }
 	t, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) { return a.jwtKey, nil }, jwt.WithValidMethods([]string{"HS256"}))
-	if err != nil || !t.Valid {
-		writeErr(w, 401, "登录已失效")
-		return
-	}
+	if err != nil || !t.Valid { writeErr(w, 401, "登录已失效"); return }
 
-	w.Header().Set("Content-Disposition", "attachment; filename=s5m_backup.db")
+	tmp, err := os.CreateTemp("", "s5m-backup-*.dump")
+	if err != nil { writeErr(w, 500, "创建备份文件失败"); return }
+	name := tmp.Name()
+	defer os.Remove(name)
+	tmp.Close()
+	cmd := exec.CommandContext(r.Context(), "pg_dump", "--format=custom", "--no-owner", "--dbname", a.cfg.DatabaseURL)
+	out, err := os.Create(name)
+	if err != nil { writeErr(w, 500, "创建备份文件失败"); return }
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	runErr := cmd.Run()
+	closeErr := out.Close()
+	if runErr != nil || closeErr != nil { writeErr(w, 500, "PostgreSQL 备份失败，请检查 pg_dump 和数据库连接"); return }
+	w.Header().Set("Content-Disposition", "attachment; filename=s5m_backup.dump")
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeFile(w, r, a.cfg.DBPath)
+	http.ServeFile(w, r, name)
 }
 
 func (a *App) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<30)
 	file, _, err := r.FormFile("file")
-	if err != nil {
-		writeErr(w, 400, "上传文件失败: "+err.Error())
-		return
-	}
+	if err != nil { writeErr(w, 400, "上传备份文件失败: "+err.Error()); return }
 	defer file.Close()
-
-	tmp := "/tmp/restore.db"
-	out, err := os.Create(tmp)
-	if err != nil {
-		writeErr(w, 500, "创建临时文件失败")
-		return
-	}
-	defer out.Close()
-	io.Copy(out, file)
-
-	a.store.db.Close()
-	if err := os.Rename(tmp, a.cfg.DBPath); err != nil {
-		writeErr(w, 500, "覆盖数据库失败，请检查权限")
-		return
-	}
-
-	writeJSON(w, 200, map[string]string{"message": "数据库已成功覆盖，请手动重启 S5M 服务以生效！"})
+	tmp, err := os.CreateTemp("", "s5m-restore-*.dump")
+	if err != nil { writeErr(w, 500, "创建临时文件失败"); return }
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := io.Copy(tmp, file); err != nil { tmp.Close(); writeErr(w, 400, "读取备份文件失败"); return }
+	if err := tmp.Close(); err != nil { writeErr(w, 500, "保存备份文件失败"); return }
+	cmd := exec.CommandContext(r.Context(), "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "--dbname", a.cfg.DatabaseURL, name)
+	output, err := cmd.CombinedOutput()
+	if err != nil { slog.Error("PostgreSQL restore failed", "error", err, "output", string(output)); writeErr(w, 500, "PostgreSQL 恢复失败，请检查备份文件和数据库权限"); return }
+	writeJSON(w, 200, map[string]string{"message": "PostgreSQL 数据库恢复成功"})
 }
 
 func (a *App) handleGetLogs(w http.ResponseWriter, r *http.Request) {
