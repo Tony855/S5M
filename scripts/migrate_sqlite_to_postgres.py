@@ -11,8 +11,10 @@ import json
 import os
 import sqlite3
 import sys
+from datetime import datetime
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 
 def table_exists(conn, name):
@@ -21,7 +23,7 @@ def table_exists(conn, name):
     ).fetchone() is not None
 
 
-def import_rows(src, dst, table, columns, conflict_sql):
+def import_rows(src, dst, table, columns, conflict_sql, transform=None):
     if not table_exists(src, table):
         print(f"skip missing legacy table: {table}")
         return 0
@@ -34,7 +36,10 @@ def import_rows(src, dst, table, columns, conflict_sql):
     )
     with dst.cursor() as cur:
         for row in rows:
-            cur.execute(sql, row)
+            values = tuple(row)
+            if transform is not None:
+                values = transform(values)
+            cur.execute(sql, values)
     return len(rows)
 
 
@@ -66,11 +71,13 @@ def main():
                 src, dst, "users",
                 ["id", "username", "password_hash", "role", "enabled"],
                 "ON CONFLICT (id) DO NOTHING",
+                lambda row: (row[0], row[1], row[2], row[3], bool(row[4])),
             )
             counts["proxies"] = import_rows(
                 src, dst, "proxies",
                 ["id", "name", "mode", "type", "server", "port", "source_cidr", "config_json", "enabled"],
                 "ON CONFLICT (id) DO NOTHING",
+                lambda row: (row[0], row[1], row[2], row[3], row[4], row[5], Jsonb(json.loads(row[6] or "{}")), bool(row[7])),
             )
             counts["settings"] = import_rows(
                 src, dst, "settings", ["key", "value"],
@@ -80,6 +87,7 @@ def main():
                 src, dst, "config_versions",
                 ["id", "version", "sha256", "yaml_text", "status", "created_at"],
                 "ON CONFLICT (id) DO NOTHING",
+                lambda row: (row[0], row[1], row[2], row[3], row[4], datetime.fromisoformat(row[5].replace("Z", "+00:00"))),
             )
             with dst.cursor() as cur:
                 for table in ("users", "proxies", "config_versions"):
