@@ -1,8 +1,6 @@
 package app
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"os"
 )
 
@@ -22,12 +20,6 @@ type Config struct {
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" { return v }
 	return def
-}
-
-func randomHex(n int) string {
-	b := make([]byte,n)
-	if _,err:=rand.Read(b);err!=nil { panic("unable to generate cryptographic secret: "+err.Error()) }
-	return hex.EncodeToString(b)
 }
 
 func LoadEnv() Config {
