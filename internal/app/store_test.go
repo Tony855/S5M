@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"testing"
 )
@@ -11,6 +12,10 @@ func TestPostgreSQLStoreCRUD(t *testing.T) {
 	store, err := OpenStore(dsn)
 	if err != nil { t.Fatalf("OpenStore: %v", err) }
 	defer store.Close()
+	if err := store.Ping(context.Background()); err != nil { t.Fatalf("Ping: %v", err) }
+	reopened, err := OpenStore(dsn)
+	if err != nil { t.Fatalf("idempotent OpenStore: %v", err) }
+	if err := reopened.Close(); err != nil { t.Fatalf("close reopened store: %v", err) }
 
 	if err := store.UpdateSettings(map[string]string{"tun_enable":"true","test_key":"value"}); err != nil { t.Fatalf("UpdateSettings: %v",err) }
 	settings,err:=store.GetSettings()
