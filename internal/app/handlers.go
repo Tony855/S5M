@@ -207,7 +207,8 @@ func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
-	list, _ := a.store.ListProxies()
+	list, err := a.store.ListProxies()
+	if err != nil { writeErr(w, 500, "读取代理节点失败"); return }
 	enabled := 0
 	for _, p := range list {
 		if p.Enabled {
