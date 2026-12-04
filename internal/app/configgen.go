@@ -94,7 +94,8 @@ return strings.Join(lines, "\n") + "\n"
 func (a *App) BuildConfig() (string, error) {
 proxies, err := a.store.ListProxies()
 if err != nil { return "", err }
-settings, _ := a.store.GetSettings()
+settings, err := a.store.GetSettings()
+if err != nil { return "", fmt.Errorf("读取系统设置失败: %w", err) }
 tunEnable := settings["tun_enable"]
 if tunEnable != "true" { tunEnable = "false" }
 
@@ -163,8 +164,8 @@ var chk any
 if err := yaml.Unmarshal([]byte(yml), &chk); err != nil { return nil, fmt.Errorf("YAML 语法错误: %w", err) }
 sum := sha256.Sum256([]byte(yml))
 sha := hex.EncodeToString(sum[:])
-_ = os.MkdirAll(a.cfg.BackupDir, 0o700)
-_ = os.MkdirAll(filepath.Dir(a.cfg.ConfigPath), 0o700)
+if err := os.MkdirAll(a.cfg.BackupDir, 0o700); err != nil { return nil, fmt.Errorf("创建备份目录失败: %w", err) }
+if err := os.MkdirAll(filepath.Dir(a.cfg.ConfigPath), 0o700); err != nil { return nil, fmt.Errorf("创建配置目录失败: %w", err) }
 if _, err := os.Stat(a.cfg.ConfigPath); err == nil {
 if b, e := os.ReadFile(a.cfg.ConfigPath); e == nil {
 _ = os.WriteFile(filepath.Join(a.cfg.BackupDir, time.Now().Format("20060102-150405")+".yaml"), b, 0o600)
@@ -173,8 +174,9 @@ _ = os.WriteFile(filepath.Join(a.cfg.BackupDir, time.Now().Format("20060102-1504
 tmp := a.cfg.ConfigPath + ".tmp"
 if err := os.WriteFile(tmp, []byte(yml), 0o600); err != nil { return nil, err }
 if err := os.Rename(tmp, a.cfg.ConfigPath); err != nil { return nil, err }
-v, _ := a.store.NextVersion()
-if err := a.store.InsertVersion(v, sha, yml, "published"); err != nil { return nil, err }
+v, err := a.store.NextVersion()
+if err != nil { return nil, fmt.Errorf("分配配置版本号失败: %w", err) }
+if err := a.store.InsertVersion(v, sha, yml, "published"); err != nil { return nil, fmt.Errorf("记录配置版本失败: %w", err) }
 cv := &ConfigVersion{Version: v, SHA256: sha, Status: "published"}
 if err := a.ReloadMihomo(); err != nil {
 cv.Status = "published_reload_failed"
