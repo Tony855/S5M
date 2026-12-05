@@ -525,7 +525,7 @@ func (a *App) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	if err != nil { writeErr(w, http.StatusInternalServerError, "PostgreSQL 连接配置无效"); return }
 	defer cleanupCredentials()
 	cmd := exec.CommandContext(r.Context(), "pg_dump", "--format=custom", "--no-owner", "--dbname", databaseURL)
-	if passwordFile != "" { cmd.Env = append(os.Environ(), "PGPASSFILE="+passwordFile) }
+	setPostgresToolPasswordFile(cmd, passwordFile)
 	out, err := os.Create(name)
 	if err != nil { writeErr(w, 500, "创建备份文件失败"); return }
 	cmd.Stdout = out
