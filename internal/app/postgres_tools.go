@@ -58,7 +58,7 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 	// Escape colons and backslashes in each pgpass field, not the separators.
 	fields := []string{host, port, database, username, password}
 	for _, field := range fields {
-		if strings.ContainsAny(field, "\\r\\n") {
+		if strings.ContainsAny(field, "\r\n") {
 			file.Close()
 			cleanup()
 			return "", "", func() {}, fmt.Errorf("PostgreSQL connection fields cannot contain newlines")
