@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 )
@@ -512,10 +511,10 @@ func (a *App) handleMonitorTraffic(w http.ResponseWriter, r *http.Request) {
 
 // ================= 数据库备份与恢复 =================
 func (a *App) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
-	tokenStr := r.URL.Query().Get("token")
-	if tokenStr == "" { writeErr(w, 401, "未登录"); return }
-	t, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) { return a.jwtKey, nil }, jwt.WithValidMethods([]string{"HS256"}))
-	if err != nil || !t.Valid { writeErr(w, 401, "登录已失效"); return }
+	if currentUser(r) == nil {
+		writeErr(w, http.StatusUnauthorized, "未登录")
+		return
+	}
 
 	tmp, err := os.CreateTemp("", "s5m-backup-*.dump")
 	if err != nil { writeErr(w, 500, "创建备份文件失败"); return }
