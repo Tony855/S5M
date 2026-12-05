@@ -113,6 +113,17 @@ func TestPostgreSQLStoreCRUD(t *testing.T) {
 	if err := store.InsertVersion(version, checksum, "mode: rule", "published"); err != nil {
 		t.Fatalf("InsertVersion: %v", err)
 	}
+	trackedVersion, err := store.CreateConfigVersion(checksum+"-tracked", "mode: rule\n", "publish_pending")
+	if err != nil { t.Fatalf("CreateConfigVersion: %v", err) }
+	if trackedVersion <= version { t.Fatalf("tracked version = %d, want > %d", trackedVersion, version) }
+	if err := store.UpdateConfigVersionStatus(trackedVersion, "published"); err != nil {
+		t.Fatalf("UpdateConfigVersionStatus: %v", err)
+	}
+	var status string
+	if err := store.db.QueryRow(`SELECT status FROM config_versions WHERE version=$1`, trackedVersion).Scan(&status); err != nil {
+		t.Fatalf("read tracked version status: %v", err)
+	}
+	if status != "published" { t.Fatalf("tracked version status = %q, want published", status) }
 	yaml, err := store.VersionYAML(version)
 	if err != nil || yaml != "mode: rule" {
 		t.Fatalf("VersionYAML = %q, %v", yaml, err)

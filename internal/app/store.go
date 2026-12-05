@@ -256,6 +256,22 @@ func (s *Store) InsertVersion(v int,sha,yml,status string) error {
 	_,err:=s.db.Exec(`INSERT INTO config_versions(version,sha256,yaml_text,status) VALUES($1,$2,$3,$4)`,v,sha,yml,status); return err
 }
 
+func (s *Store) CreateConfigVersion(sha, yml, status string) (int, error) {
+	var version int
+	err := s.db.QueryRow(`INSERT INTO config_versions(version,sha256,yaml_text,status) VALUES(nextval('config_version_seq'),$1,$2,$3) RETURNING version`, sha, yml, status).Scan(&version)
+	if err != nil { return 0, fmt.Errorf("insert config version: %w", err) }
+	return version, nil
+}
+
+func (s *Store) UpdateConfigVersionStatus(version int, status string) error {
+	result, err := s.db.Exec(`UPDATE config_versions SET status=$1 WHERE version=$2`, status, version)
+	if err != nil { return err }
+	rows, err := result.RowsAffected()
+	if err != nil { return err }
+	if rows == 0 { return sql.ErrNoRows }
+	return nil
+}
+
 func (s *Store) ListVersions(limit int) ([]ConfigVersion,error) {
 	rows,err:=s.db.Query(`SELECT id,version,sha256,status,created_at FROM config_versions ORDER BY version DESC LIMIT $1`,limit)
 	if err!=nil{return nil,err}; defer rows.Close()

@@ -157,49 +157,116 @@ out = strings.Replace(out, "__TUN_ENABLE__", tunEnable, 1)
 return out, nil
 }
 
+func (a *App) writeConfigAtomically(yml string) error {
+	dir := filepath.Dir(a.cfg.ConfigPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("创建配置目录失败: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".s5m-config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时配置文件失败: %w", err)
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("设置配置文件权限失败: %w", err)
+	}
+	if _, err := tmp.WriteString(yml); err != nil {
+		tmp.Close()
+		return fmt.Errorf("写入临时配置文件失败: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("同步临时配置文件失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("关闭临时配置文件失败: %w", err)
+	}
+	if err := os.Rename(name, a.cfg.ConfigPath); err != nil {
+		return fmt.Errorf("替换活动配置文件失败: %w", err)
+	}
+	return nil
+}
+
+func (a *App) backupCurrentConfig(prefix string) error {
+	if err := os.MkdirAll(a.cfg.BackupDir, 0o700); err != nil {
+		return fmt.Errorf("创建备份目录失败: %w", err)
+	}
+	current, err := os.ReadFile(a.cfg.ConfigPath)
+	if err != nil {
+		if os.IsNotExist(err) { return nil }
+		return fmt.Errorf("读取当前配置失败: %w", err)
+	}
+	name := prefix + time.Now().Format("20060102-150405.000000000") + ".yaml"
+	if err := os.WriteFile(filepath.Join(a.cfg.BackupDir, name), current, 0o600); err != nil {
+		return fmt.Errorf("备份当前配置失败: %w", err)
+	}
+	return nil
+}
+
 func (a *App) Publish() (*ConfigVersion, error) {
-yml, err := a.BuildConfig()
-if err != nil { return nil, err }
-var chk any
-if err := yaml.Unmarshal([]byte(yml), &chk); err != nil { return nil, fmt.Errorf("YAML 语法错误: %w", err) }
-sum := sha256.Sum256([]byte(yml))
-sha := hex.EncodeToString(sum[:])
-if err := os.MkdirAll(a.cfg.BackupDir, 0o700); err != nil { return nil, fmt.Errorf("创建备份目录失败: %w", err) }
-if err := os.MkdirAll(filepath.Dir(a.cfg.ConfigPath), 0o700); err != nil { return nil, fmt.Errorf("创建配置目录失败: %w", err) }
-if _, err := os.Stat(a.cfg.ConfigPath); err == nil {
-if b, e := os.ReadFile(a.cfg.ConfigPath); e == nil {
-_ = os.WriteFile(filepath.Join(a.cfg.BackupDir, time.Now().Format("20060102-150405")+".yaml"), b, 0o600)
-}
-}
-tmp := a.cfg.ConfigPath + ".tmp"
-if err := os.WriteFile(tmp, []byte(yml), 0o600); err != nil { return nil, err }
-if err := os.Rename(tmp, a.cfg.ConfigPath); err != nil { return nil, err }
-v, err := a.store.NextVersion()
-if err != nil { return nil, fmt.Errorf("分配配置版本号失败: %w", err) }
-if err := a.store.InsertVersion(v, sha, yml, "published"); err != nil { return nil, fmt.Errorf("记录配置版本失败: %w", err) }
-cv := &ConfigVersion{Version: v, SHA256: sha, Status: "published"}
-if err := a.ReloadMihomo(); err != nil {
-cv.Status = "published_reload_failed"
-return cv, fmt.Errorf("配置已写入，但 Mihomo 重载失败: %w", err)
-}
-return cv, nil
+	yml, err := a.BuildConfig()
+	if err != nil { return nil, err }
+	var chk any
+	if err := yaml.Unmarshal([]byte(yml), &chk); err != nil { return nil, fmt.Errorf("YAML 语法错误: %w", err) }
+	sum := sha256.Sum256([]byte(yml))
+	sha := hex.EncodeToString(sum[:])
+
+	// Persist the version before changing the active file. A database failure
+	// must never leave an untracked configuration on disk.
+	v, err := a.store.CreateConfigVersion(sha, yml, "publish_pending")
+	if err != nil { return nil, fmt.Errorf("记录待发布配置版本失败: %w", err) }
+	cv := &ConfigVersion{Version: v, SHA256: sha, Status: "publish_pending"}
+	if err := a.backupCurrentConfig(""); err != nil {
+		_ = a.store.UpdateConfigVersionStatus(v, "publish_backup_failed")
+		return cv, err
+	}
+	if err := a.writeConfigAtomically(yml); err != nil {
+		_ = a.store.UpdateConfigVersionStatus(v, "publish_file_failed")
+		return cv, err
+	}
+	if err := a.store.UpdateConfigVersionStatus(v, "published"); err != nil {
+		return cv, fmt.Errorf("配置文件已更新，但版本状态写入失败: %w", err)
+	}
+	cv.Status = "published"
+	if err := a.ReloadMihomo(); err != nil {
+		_ = a.store.UpdateConfigVersionStatus(v, "published_reload_failed")
+		cv.Status = "published_reload_failed"
+		return cv, fmt.Errorf("配置已写入，但 Mihomo 重载失败: %w", err)
+	}
+	return cv, nil
 }
 
 func (a *App) Rollback(version int) (*ConfigVersion, error) {
-yml, err := a.store.VersionYAML(version)
-if err != nil { return nil, fmt.Errorf("版本不存在: %w", err) }
-var chk any
-if err := yaml.Unmarshal([]byte(yml), &chk); err != nil { return nil, fmt.Errorf("历史 YAML 损坏: %w", err) }
-_ = os.MkdirAll(a.cfg.BackupDir, 0o700)
-if b, e := os.ReadFile(a.cfg.ConfigPath); e == nil {
-_ = os.WriteFile(filepath.Join(a.cfg.BackupDir, "before-rollback-"+time.Now().Format("20060102-150405")+".yaml"), b, 0o600)
-}
-tmp := a.cfg.ConfigPath + ".tmp"
-if err := os.WriteFile(tmp, []byte(yml), 0o600); err != nil { return nil, err }
-if err := os.Rename(tmp, a.cfg.ConfigPath); err != nil { return nil, err }
-sum := sha256.Sum256([]byte(yml))
-if err := a.ReloadMihomo(); err != nil {
-return &ConfigVersion{Version: version, SHA256: hex.EncodeToString(sum[:]), Status: "rolled_back_reload_failed"}, err
-}
-return &ConfigVersion{Version: version, SHA256: hex.EncodeToString(sum[:]), Status: "rolled_back"}, nil
+	yml, err := a.store.VersionYAML(version)
+	if err != nil { return nil, fmt.Errorf("版本不存在: %w", err) }
+	var chk any
+	if err := yaml.Unmarshal([]byte(yml), &chk); err != nil { return nil, fmt.Errorf("历史 YAML 损坏: %w", err) }
+	sum := sha256.Sum256([]byte(yml))
+	sha := hex.EncodeToString(sum[:])
+
+	// A rollback is a new immutable history event, not an in-place rewrite of
+	// the old version. This keeps the active file and version history aligned.
+	newVersion, err := a.store.CreateConfigVersion(sha, yml, "rollback_pending")
+	if err != nil { return nil, fmt.Errorf("记录回滚版本失败: %w", err) }
+	cv := &ConfigVersion{Version: newVersion, SHA256: sha, Status: "rollback_pending"}
+	if err := a.backupCurrentConfig("before-rollback-"); err != nil {
+		_ = a.store.UpdateConfigVersionStatus(newVersion, "rollback_backup_failed")
+		return cv, err
+	}
+	if err := a.writeConfigAtomically(yml); err != nil {
+		_ = a.store.UpdateConfigVersionStatus(newVersion, "rollback_file_failed")
+		return cv, err
+	}
+	if err := a.store.UpdateConfigVersionStatus(newVersion, "rolled_back"); err != nil {
+		return cv, fmt.Errorf("回滚配置已写入，但版本状态写入失败: %w", err)
+	}
+	cv.Status = "rolled_back"
+	if err := a.ReloadMihomo(); err != nil {
+		_ = a.store.UpdateConfigVersionStatus(newVersion, "rolled_back_reload_failed")
+		cv.Status = "rolled_back_reload_failed"
+		return cv, fmt.Errorf("配置已回滚，但 Mihomo 重载失败: %w", err)
+	}
+	return cv, nil
 }
