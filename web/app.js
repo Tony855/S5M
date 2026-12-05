@@ -304,7 +304,7 @@ const App = {
     
     async function downloadBackup() {
       try {
-        const res = await fetch('/api/v1/backup?token=' + token.value);
+        const res = await fetch('/api/v1/backup', { headers: { Authorization: 'Bearer ' + token.value } });
         if (!res.ok) throw new Error('下载失败');
         const blob = await res.blob();
         const url = window.URL.createObjectURL(blob);
