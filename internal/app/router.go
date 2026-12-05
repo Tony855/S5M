@@ -30,13 +30,14 @@ func New(cfg Config) (*App,error) {
 func (a *App) Close() error { return a.store.Close() }
 
 func (a *App) ensureAdmin() error {
-	n,err:=a.store.CountUsers()
-	if err!=nil{return fmt.Errorf("count users: %w",err)}
-	if n>0{return nil}
-	if a.cfg.AdminPass=="" { return fmt.Errorf("S5M_ADMIN_PASSWORD is required when initializing the first administrator") }
-	h,err:=bcrypt.GenerateFromPassword([]byte(a.cfg.AdminPass),bcrypt.DefaultCost)
-	if err!=nil{return fmt.Errorf("hash initial administrator password: %w",err)}
-	if err:=a.store.CreateUser(a.cfg.AdminUser,string(h),"admin");err!=nil{return fmt.Errorf("create initial administrator: %w",err)}
+	passwordHash := ""
+	if a.cfg.AdminPass != "" {
+		h, err := bcrypt.GenerateFromPassword([]byte(a.cfg.AdminPass), bcrypt.DefaultCost)
+		if err != nil { return fmt.Errorf("hash initial administrator password: %w", err) }
+		passwordHash = string(h)
+	}
+	_, err := a.store.CreateInitialAdminIfEmpty(a.cfg.AdminUser, passwordHash)
+	if err != nil { return fmt.Errorf("initialize administrator: %w", err) }
 	return nil
 }
 
