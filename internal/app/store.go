@@ -120,7 +120,39 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("record migration %s: %w", entry.Name(), err)
 		}
 	}
+	rows, err := tx.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("list applied migrations: %w", err)
+	}
+	var appliedVersions []int64
+	for rows.Next() {
+		var version int64
+		if err := rows.Scan(&version); err != nil {
+			rows.Close()
+			return fmt.Errorf("read applied migration version: %w", err)
+		}
+		appliedVersions = append(appliedVersions, version)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate applied migrations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close applied migrations: %w", err)
+	}
+	if err := validateAppliedMigrations(appliedVersions, seenVersions); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func validateAppliedMigrations(applied []int64, available map[int64]string) error {
+	for _, version := range applied {
+		if _, ok := available[version]; !ok {
+			return fmt.Errorf("applied migration version %d has no matching embedded SQL file; restore the migration file instead of deleting migration history", version)
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetSettings() (map[string]string, error) {
