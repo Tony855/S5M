@@ -61,3 +61,25 @@ func TestPostgresToolDSNWithoutPasswordNeedsNoPasswordFile(t *testing.T) {
 		t.Fatalf("unexpected credential separator in sanitized DSN: %q", sanitized)
 	}
 }
+
+func TestPostgresToolDSNRedactsQueryPassword(t *testing.T) {
+	raw := "postgresql://db.example/s5m?user=admin&password=query-secret&sslmode=require"
+	sanitized, passwordFile, cleanup, err := postgresToolDSN(raw)
+	if err != nil {
+		t.Fatalf("postgresToolDSN: %v", err)
+	}
+	defer cleanup()
+	if strings.Contains(sanitized, "query-secret") || strings.Contains(sanitized, "password=") {
+		t.Fatalf("sanitized DSN exposes query credentials: %q", sanitized)
+	}
+	if passwordFile == "" {
+		t.Fatal("expected a pgpass file for query password")
+	}
+	contents, err := os.ReadFile(passwordFile)
+	if err != nil {
+		t.Fatalf("read pgpass file: %v", err)
+	}
+	if !strings.Contains(string(contents), "db.example:5432:s5m:admin:query-secret") {
+		t.Fatalf("pgpass file does not contain query credentials: %q", contents)
+	}
+}
