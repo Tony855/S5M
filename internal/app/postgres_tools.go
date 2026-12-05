@@ -55,9 +55,7 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 		cleanup()
 		return "", "", func() {}, fmt.Errorf("secure PostgreSQL password file: %w", err)
 	}
-	line := strings.Join([]string{host, port, database, username, password}, ":")
-	line = strings.ReplaceAll(line, "\\", "\\\\")
-	// Escape colons in each pgpass field, not the field separators.
+	// Escape colons and backslashes in each pgpass field, not the separators.
 	fields := []string{host, port, database, username, password}
 	for i := range fields {
 		fields[i] = strings.ReplaceAll(fields[i], "\\", "\\\\")
