@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -102,4 +103,19 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 		u.User = url.User(username)
 	}
 	return u.String(), path, cleanup, nil
+}
+
+func setPostgresToolPasswordFile(cmd *exec.Cmd, passwordFile string) {
+	if passwordFile == "" {
+		return
+	}
+	env := os.Environ()
+	filtered := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PGPASSFILE=") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	cmd.Env = append(filtered, "PGPASSFILE="+passwordFile)
 }
