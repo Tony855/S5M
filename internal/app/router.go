@@ -49,7 +49,6 @@ func (a *App) Router(static fs.FS) http.Handler {
 	})
 	mux.HandleFunc("POST /api/v1/auth/login",a.handleLogin)
 	mux.HandleFunc("GET /api/v1/subscribe",a.handleSubscribe)
-	mux.HandleFunc("GET /api/v1/backup",a.handleDownloadBackup)
 
 	authed:=map[string]http.HandlerFunc{
 		"GET /api/v1/auth/me":a.handleMe,
@@ -69,6 +68,7 @@ func (a *App) Router(static fs.FS) http.Handler {
 		"GET /api/v1/monitor/traffic":a.handleMonitorTraffic,
 		"POST /api/v1/mihomo/update":a.handleUpdateMihomo,
 		"GET /api/v1/logs":a.handleGetLogs,
+		"GET /api/v1/backup":a.handleDownloadBackup,
 		"POST /api/v1/restore":a.handleRestoreBackup,
 	}
 	for pat,h:=range authed{mux.HandleFunc(pat,a.auth(h))}
