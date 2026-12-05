@@ -176,6 +176,31 @@ func (s *Store) UpdateSettings(updates map[string]string) error {
 
 func (s *Store) CountUsers() (int,error) { var n int; err:=s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); return n,err }
 
+// CreateInitialAdminIfEmpty serializes first-admin bootstrap across all application replicas.
+// The transaction-scoped advisory lock protects the empty-table check and insert as one operation.
+func (s *Store) CreateInitialAdminIfEmpty(username, passwordHash string) (bool, error) {
+	tx, err := s.db.BeginTx(context.Background(), nil)
+	if err != nil { return false, fmt.Errorf("begin initial administrator transaction: %w", err) }
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(context.Background(), `SELECT pg_advisory_xact_lock(734921806)`); err != nil {
+		return false, fmt.Errorf("lock initial administrator bootstrap: %w", err)
+	}
+	var count int
+	if err := tx.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		return false, fmt.Errorf("check initial administrator: %w", err)
+	}
+	if count > 0 {
+		if err := tx.Commit(); err != nil { return false, fmt.Errorf("finish initial administrator check: %w", err) }
+		return false, nil
+	}
+	if passwordHash == "" { return false, fmt.Errorf("S5M_ADMIN_PASSWORD is required when initializing the first administrator") }
+	if _, err := tx.ExecContext(context.Background(), `INSERT INTO users(username,password_hash,role) VALUES($1,$2,'admin')`, username, passwordHash); err != nil {
+		return false, fmt.Errorf("insert initial administrator: %w", err)
+	}
+	if err := tx.Commit(); err != nil { return false, fmt.Errorf("commit initial administrator: %w", err) }
+	return true, nil
+}
+
 func (s *Store) CreateUser(username,hash,role string) error {
 	_,err:=s.db.Exec(`INSERT INTO users(username,password_hash,role) VALUES($1,$2,$3)`,username,hash,role); return err
 }
