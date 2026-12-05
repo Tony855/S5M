@@ -3,6 +3,7 @@ package app
 import (
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,23 @@ func TestPostgresToolDSNRedactsQueryPassword(t *testing.T) {
 	}
 	if !strings.Contains(string(contents), "db.example:5432:s5m:admin:query-secret") {
 		t.Fatalf("pgpass file does not contain query credentials: %q", contents)
+	}
+}
+
+func TestSetPostgresToolPasswordFileOverridesInheritedValue(t *testing.T) {
+	t.Setenv("PGPASSFILE", "/unsafe/inherited.pgpass")
+	cmd := exec.Command("pg_dump")
+	setPostgresToolPasswordFile(cmd, "/private/generated.pgpass")
+	count := 0
+	for _, entry := range cmd.Env {
+		if strings.HasPrefix(entry, "PGPASSFILE=") {
+			count++
+			if entry != "PGPASSFILE=/private/generated.pgpass" {
+				t.Fatalf("PGPASSFILE = %q, want generated file", entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("PGPASSFILE entries = %d, want exactly one", count)
 	}
 }
