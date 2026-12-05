@@ -41,7 +41,7 @@ func TestPostgreSQLStoreCRUD(t *testing.T) {
 	proxyName := "integration-test-proxy-" + suffix
 
 	t.Cleanup(func() {
-		if _, err := store.db.Exec(`DELETE FROM config_versions WHERE sha256=$1`, "integration-test-"+suffix); err != nil {
+		if _, err := store.db.Exec(`DELETE FROM config_versions WHERE sha256 IN ($1,$2)`, "integration-test-"+suffix, "integration-test-"+suffix+"-tracked"); err != nil {
 			t.Errorf("clean config version: %v", err)
 		}
 		if _, err := store.db.Exec(`DELETE FROM proxies WHERE name=$1`, proxyName); err != nil {
