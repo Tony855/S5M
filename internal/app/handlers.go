@@ -553,7 +553,7 @@ func (a *App) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	if err != nil { writeErr(w, http.StatusInternalServerError, "PostgreSQL 连接配置无效"); return }
 	defer cleanupCredentials()
 	cmd := exec.CommandContext(r.Context(), "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "--dbname", databaseURL, name)
-	if passwordFile != "" { cmd.Env = append(os.Environ(), "PGPASSFILE="+passwordFile) }
+	setPostgresToolPasswordFile(cmd, passwordFile)
 	output, err := cmd.CombinedOutput()
 	if err != nil { slog.Error("PostgreSQL restore failed", "error", err, "output", string(output)); writeErr(w, 500, "PostgreSQL 恢复失败，请检查备份文件和数据库权限"); return }
 	writeJSON(w, 200, map[string]string{"message": "PostgreSQL 数据库恢复成功"})
