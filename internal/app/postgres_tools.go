@@ -61,7 +61,7 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 		fields[i] = strings.ReplaceAll(fields[i], "\\", "\\\\")
 		fields[i] = strings.ReplaceAll(fields[i], ":", "\\:")
 	}
-	line = strings.Join(fields, ":") + "\n"
+	line := strings.Join(fields, ":") + "\n"
 	if _, err := file.WriteString(line); err != nil {
 		file.Close()
 		cleanup()
