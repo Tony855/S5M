@@ -15,13 +15,23 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return "", "", func() {}, fmt.Errorf("S5M_DATABASE_URL must be a valid PostgreSQL URL")
 	}
-	if u.User == nil {
-		return u.String(), "", func() {}, nil
+
+	query := u.Query()
+	username := query.Get("user")
+	password := query.Get("password")
+	hasPassword := password != ""
+	if u.User != nil {
+		username = u.User.Username()
+		if userPassword, ok := u.User.Password(); ok {
+			password, hasPassword = userPassword, true
+		}
 	}
-	username := u.User.Username()
-	password, hasPassword := u.User.Password()
+	query.Del("password")
+	u.RawQuery = query.Encode()
 	if !hasPassword || password == "" {
-		u.User = url.User(username)
+		if u.User != nil {
+			u.User = url.User(username)
+		}
 		return u.String(), "", func() {}, nil
 	}
 	if username == "" {
@@ -30,15 +40,24 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 
 	host := u.Hostname()
 	if host == "" {
+		host = query.Get("host")
+	}
+	if host == "" {
 		host = "*"
 	}
 	port := u.Port()
+	if port == "" {
+		port = query.Get("port")
+	}
 	if port == "" {
 		port = strconv.Itoa(5432)
 	}
 	database, err := url.PathUnescape(strings.TrimPrefix(u.EscapedPath(), "/"))
 	if err != nil {
 		return "", "", func() {}, fmt.Errorf("invalid PostgreSQL database path")
+	}
+	if database == "" {
+		database = query.Get("dbname")
 	}
 	if database == "" {
 		database = "*"
@@ -55,20 +74,20 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 		cleanup()
 		return "", "", func() {}, fmt.Errorf("secure PostgreSQL password file: %w", err)
 	}
-	// Escape colons and backslashes in each pgpass field, not the separators.
 	fields := []string{host, port, database, username, password}
 	for _, field := range fields {
-		if strings.ContainsAny(field, "\r\n") {
+		if strings.ContainsAny(field, "\\r\\n") {
 			file.Close()
 			cleanup()
 			return "", "", func() {}, fmt.Errorf("PostgreSQL connection fields cannot contain newlines")
 		}
 	}
+	// Escape colons and backslashes in each pgpass field, not the separators.
 	for i := range fields {
-		fields[i] = strings.ReplaceAll(fields[i], "\\", "\\\\")
-		fields[i] = strings.ReplaceAll(fields[i], ":", "\\:")
+		fields[i] = strings.ReplaceAll(fields[i], "\\\\", "\\\\\\\\")
+		fields[i] = strings.ReplaceAll(fields[i], ":", "\\\\:")
 	}
-	line := strings.Join(fields, ":") + "\n"
+	line := strings.Join(fields, ":") + "\\n"
 	if _, err := file.WriteString(line); err != nil {
 		file.Close()
 		cleanup()
@@ -79,6 +98,8 @@ func postgresToolDSN(databaseURL string) (string, string, func(), error) {
 		return "", "", func() {}, fmt.Errorf("close PostgreSQL password file: %w", err)
 	}
 
-	u.User = url.User(username)
+	if u.User != nil {
+		u.User = url.User(username)
+	}
 	return u.String(), path, cleanup, nil
 }
