@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
-	"embed"
+	"crypto/sha256"
 	"database/sql"
+	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -71,27 +73,52 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err != nil { return err }
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(734921805)`); err != nil { return fmt.Errorf("lock migrations: %w", err) }
-	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, `ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT`); err != nil { return fmt.Errorf("add migration checksum column: %w", err) }
 
 	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil { return fmt.Errorf("list migrations: %w", err) }
+	seenVersions := make(map[int64]string)
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") { continue }
 		parts := strings.SplitN(entry.Name(), "_", 2)
 		if len(parts) != 2 { return fmt.Errorf("invalid migration filename %q", entry.Name()) }
 		version, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil || version <= 0 { return fmt.Errorf("invalid migration version in %q", entry.Name()) }
-		var applied bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, version).Scan(&applied); err != nil { return err }
-		if applied { continue }
+		if previous, exists := seenVersions[version]; exists {
+			return fmt.Errorf("duplicate migration version %d in %q and %q", version, previous, entry.Name())
+		}
+		seenVersions[version] = entry.Name()
+
 		migration, err := migrationFiles.ReadFile("migrations/" + entry.Name())
 		if err != nil { return fmt.Errorf("read migration %s: %w", entry.Name(), err) }
+		sum := sha256.Sum256(migration)
+		checksum := hex.EncodeToString(sum[:])
+
+		var appliedChecksum sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT checksum FROM schema_migrations WHERE version=$1`, version).Scan(&appliedChecksum)
+		if err != nil && err != sql.ErrNoRows { return fmt.Errorf("read migration %s status: %w", entry.Name(), err) }
+		if err == nil {
+			// Existing databases created before checksums were introduced are
+			// adopted once; subsequent changes to an applied migration fail closed.
+			if !appliedChecksum.Valid || appliedChecksum.String == "" {
+				if _, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET checksum=$1 WHERE version=$2`, checksum, version); err != nil {
+					return fmt.Errorf("record legacy migration checksum %s: %w", entry.Name(), err)
+				}
+			} else if appliedChecksum.String != checksum {
+				return fmt.Errorf("migration checksum mismatch for %s: applied=%s current=%s; add a new migration instead of editing an applied migration", entry.Name(), appliedChecksum.String, checksum)
+			}
+			continue
+		}
+
 		for _, statement := range strings.Split(string(migration), ";") {
 			statement = strings.TrimSpace(statement)
 			if statement == "" { continue }
 			if _, err := tx.ExecContext(ctx, statement); err != nil { return fmt.Errorf("migration %s: %w", entry.Name(), err) }
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, version); err != nil { return err }
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, checksum) VALUES ($1, $2)`, version, checksum); err != nil {
+			return fmt.Errorf("record migration %s: %w", entry.Name(), err)
+		}
 	}
 	return tx.Commit()
 }
