@@ -521,7 +521,11 @@ func (a *App) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	name := tmp.Name()
 	defer os.Remove(name)
 	tmp.Close()
-	cmd := exec.CommandContext(r.Context(), "pg_dump", "--format=custom", "--no-owner", "--dbname", a.cfg.DatabaseURL)
+	databaseURL, passwordFile, cleanupCredentials, err := postgresToolDSN(a.cfg.DatabaseURL)
+	if err != nil { writeErr(w, http.StatusInternalServerError, "PostgreSQL 连接配置无效"); return }
+	defer cleanupCredentials()
+	cmd := exec.CommandContext(r.Context(), "pg_dump", "--format=custom", "--no-owner", "--dbname", databaseURL)
+	if passwordFile != "" { cmd.Env = append(os.Environ(), "PGPASSFILE="+passwordFile) }
 	out, err := os.Create(name)
 	if err != nil { writeErr(w, 500, "创建备份文件失败"); return }
 	cmd.Stdout = out
@@ -545,7 +549,11 @@ func (a *App) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	defer os.Remove(name)
 	if _, err := io.Copy(tmp, file); err != nil { tmp.Close(); writeErr(w, 400, "读取备份文件失败"); return }
 	if err := tmp.Close(); err != nil { writeErr(w, 500, "保存备份文件失败"); return }
-	cmd := exec.CommandContext(r.Context(), "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "--dbname", a.cfg.DatabaseURL, name)
+	databaseURL, passwordFile, cleanupCredentials, err := postgresToolDSN(a.cfg.DatabaseURL)
+	if err != nil { writeErr(w, http.StatusInternalServerError, "PostgreSQL 连接配置无效"); return }
+	defer cleanupCredentials()
+	cmd := exec.CommandContext(r.Context(), "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "--dbname", databaseURL, name)
+	if passwordFile != "" { cmd.Env = append(os.Environ(), "PGPASSFILE="+passwordFile) }
 	output, err := cmd.CombinedOutput()
 	if err != nil { slog.Error("PostgreSQL restore failed", "error", err, "output", string(output)); writeErr(w, 500, "PostgreSQL 恢复失败，请检查备份文件和数据库权限"); return }
 	writeJSON(w, 200, map[string]string{"message": "PostgreSQL 数据库恢复成功"})
