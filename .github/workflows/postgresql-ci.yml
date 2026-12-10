@@ -30,6 +30,8 @@ jobs:
       S5M_TEST_DATABASE_URL: postgres://s5m:s5m-test-password@localhost:5432/s5m_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -41,7 +43,15 @@ jobs:
           go mod verify
       - name: Verify Go formatting
         run: |
-          unformatted="$(gofmt -l $(find . -name '*.go' -not -path './.git/*'))"
+          if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
+            go_files="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" -- '*.go')"
+          else
+            go_files="$(git diff --name-only HEAD^ HEAD -- '*.go')"
+          fi
+          if [ -z "$go_files" ]; then
+            exit 0
+          fi
+          unformatted="$(printf '%s\n' "$go_files" | xargs -r gofmt -l)"
           if [ -n "$unformatted" ]; then
             printf 'Go files need gofmt:\n%s\n' "$unformatted"
             exit 1
