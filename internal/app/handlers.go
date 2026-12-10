@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"os"
 	"os/exec"
 	"regexp"
@@ -220,68 +221,112 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 // ================= 更新内核逻辑 =================
 func (a *App) handleUpdateMihomo(w http.ResponseWriter, r *http.Request) {
-	out, _ := exec.Command("/opt/mihomo/mihomo", "-v").Output()
-	re := regexp.MustCompile(`Mihomo Meta (v[0-9]+\.[0-9]+\.[0-9]+)`)
-	matches := re.FindStringSubmatch(string(out))
-	currentVersion := "unknown"
-	if len(matches) > 1 {
-		currentVersion = matches[1]
-	}
+	const binaryPath = "/opt/mihomo/mihomo"
+	ctx := r.Context()
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, _ := http.NewRequest("GET", "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest", nil)
-	req.Header.Set("User-Agent", "S5M-Next")
-
-	resp, err := client.Do(req)
+	currentOutput, err := exec.CommandContext(ctx, binaryPath, "-v").CombinedOutput()
 	if err != nil {
-		writeErr(w, 500, "检查更新失败(网络异常): "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "读取当前 Mihomo 版本失败: "+strings.TrimSpace(string(currentOutput)))
 		return
 	}
-	defer resp.Body.Close()
+	versionPattern := regexp.MustCompile(`Mihomo Meta (v[0-9]+\.[0-9]+\.[0-9]+)`)
+	currentMatches := versionPattern.FindStringSubmatch(string(currentOutput))
+	if len(currentMatches) != 2 {
+		writeErr(w, http.StatusInternalServerError, "无法识别当前 Mihomo 版本")
+		return
+	}
+	currentVersion := currentMatches[1]
+
+	client := &http.Client{Timeout: 5 * time.Minute}
+	metadataRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest", nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "创建版本检查请求失败")
+		return
+	}
+	metadataRequest.Header.Set("User-Agent", "S5M-Next")
+	metadataRequest.Header.Set("Accept", "application/vnd.github+json")
+	response, err := client.Do(metadataRequest)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "检查 Mihomo 更新失败: "+err.Error())
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("GitHub 版本接口返回 HTTP %d", response.StatusCode))
+		return
+	}
 
 	var release struct {
 		TagName string `json:"tag_name"`
-		Assets  []struct {
-			Name               string `json:"name"`
+		Assets []struct {
+			Name string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest string `json:"digest"`
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		writeErr(w, 500, "解析 GitHub 版本信息失败")
+	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&release); err != nil {
+		writeErr(w, http.StatusBadGateway, "解析 Mihomo 版本信息失败")
 		return
 	}
-	latestVersion := release.TagName
-
-	if currentVersion == latestVersion {
-		writeJSON(w, 200, map[string]string{"message": "当前已是最新版本 " + latestVersion + "，无需更新", "status": "latest"})
+	if !versionPattern.MatchString("Mihomo Meta "+release.TagName) {
+		writeErr(w, http.StatusBadGateway, "GitHub 返回了无效的 Mihomo 版本号")
+		return
+	}
+	if currentVersion == release.TagName {
+		writeJSON(w, http.StatusOK, map[string]string{"message": "当前已是最新版本 " + release.TagName, "status": "latest"})
 		return
 	}
 
-	var downloadURL string
+	expectedName := "mihomo-linux-amd64-compatible-" + release.TagName + ".gz"
+	var assetURL, assetDigest string
 	for _, asset := range release.Assets {
-		if strings.Contains(asset.Name, "linux-amd64-compatible") && strings.HasSuffix(asset.Name, ".gz") {
-			downloadURL = "https://ghproxy.net/" + asset.BrowserDownloadURL
+		if asset.Name == expectedName {
+			assetURL, assetDigest = asset.BrowserDownloadURL, asset.Digest
 			break
 		}
 	}
-	if downloadURL == "" {
-		writeErr(w, 500, "未找到适配的 linux-amd64 安装包")
+	if assetURL == "" || assetDigest == "" {
+		writeErr(w, http.StatusBadGateway, "未找到带 SHA256 摘要的 Linux amd64 兼容版安装包")
+		return
+	}
+	parsedAssetURL, err := url.Parse(assetURL)
+	if err != nil || parsedAssetURL.Scheme != "https" || parsedAssetURL.Host != "github.com" || !strings.HasPrefix(parsedAssetURL.Path, "/MetaCubeX/mihomo/releases/download/") {
+		writeErr(w, http.StatusBadGateway, "GitHub 返回了不受信任的 Mihomo 下载地址")
 		return
 	}
 
-	tmp := "/tmp/mihomo_update.gz"
-	if err := exec.Command("curl", "-fL", "-o", tmp, downloadURL).Run(); err != nil {
-		writeErr(w, 500, "下载更新包失败，可能网络被阻断")
+	stagedPath, err := downloadVerifiedMihomo(ctx, client, assetURL, assetDigest, filepath.Dir(binaryPath))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "下载或校验 Mihomo 更新包失败: "+err.Error())
+		return
+	}
+	defer os.Remove(stagedPath)
+
+	stagedOutput, err := exec.CommandContext(ctx, stagedPath, "-v").CombinedOutput()
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "更新程序无法启动: "+strings.TrimSpace(string(stagedOutput)))
+		return
+	}
+	stagedMatches := versionPattern.FindStringSubmatch(string(stagedOutput))
+	if len(stagedMatches) != 2 || stagedMatches[1] != release.TagName {
+		writeErr(w, http.StatusBadGateway, "更新程序版本与 GitHub 发布版本不匹配")
 		return
 	}
 
-	exec.Command("systemctl", "stop", "mihomo").Run()
-	exec.Command("cp", "/opt/mihomo/mihomo", "/opt/mihomo/mihomo.bak").Run()
-	data, _ := exec.Command("gunzip", "-c", tmp).Output()
-	os.WriteFile("/opt/mihomo/mihomo", data, 0755)
-	exec.Command("systemctl", "start", "mihomo").Run()
-
-	writeJSON(w, 200, map[string]string{"message": "已成功更新至最新版本 " + latestVersion, "status": "updated"})
+	if output, err := runMihomoSystemctl("stop"); err != nil {
+		writeErr(w, http.StatusInternalServerError, "停止 Mihomo 服务失败: "+strings.TrimSpace(string(output)))
+		return
+	}
+	if err := os.Rename(stagedPath, binaryPath); err != nil {
+		_, _ = runMihomoSystemctl("start")
+		writeErr(w, http.StatusInternalServerError, "替换 Mihomo 程序失败: "+err.Error())
+		return
+	}
+	if output, err := runMihomoSystemctl("start"); err != nil {
+		writeErr(w, http.StatusInternalServerError, "新版本已安装，但 Mihomo 服务启动失败: "+strings.TrimSpace(string(output)))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "已验证并更新至 " + release.TagName, "status": "updated"})
 }
 
 // ================= 批量导入解析器 =================
