@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
+	"sync"
 	"strings"
 	"time"
 
@@ -465,6 +466,7 @@ func (a *App) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 }
 
 // ================= 实时流量监控 =================
+var trafficMu sync.Mutex
 var lastUp, lastDown uint64
 var lastTime time.Time
 
@@ -484,6 +486,7 @@ func (a *App) handleMonitorTraffic(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(resp.Body).Decode(&data)
 
 	now := time.Now()
+	trafficMu.Lock()
 	upSpeed := uint64(0)
 	downSpeed := uint64(0)
 
@@ -501,6 +504,7 @@ func (a *App) handleMonitorTraffic(w http.ResponseWriter, r *http.Request) {
 	lastUp = data.UploadTotal
 	lastDown = data.DownloadTotal
 	lastTime = now
+	trafficMu.Unlock()
 
 	writeJSON(w, 200, map[string]any{
 		"up":    upSpeed,
