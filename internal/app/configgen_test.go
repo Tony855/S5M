@@ -58,3 +58,24 @@ func TestWriteConfigAtomicallyDoesNotReplaceDirectory(t *testing.T) {
 		t.Fatal("failed write replaced the original directory")
 	}
 }
+
+func TestLoadEnvUsesSameDefaultPathForMihomoAndGeneratedConfig(t *testing.T) {
+	t.Setenv("S5M_CONFIG", "")
+	t.Setenv("MIHOMO_CONFIG_PATH", "")
+	cfg := LoadEnv()
+	if cfg.ConfigPath != cfg.MihomoConfigPath {
+		t.Fatalf("default generated config path %q differs from Mihomo path %q", cfg.ConfigPath, cfg.MihomoConfigPath)
+	}
+}
+
+func TestLoadEnvAllowsExplicitMihomoConfigPathOverride(t *testing.T) {
+	t.Setenv("S5M_CONFIG", "/host/shared/config.yaml")
+	t.Setenv("MIHOMO_CONFIG_PATH", "/container/config.yaml")
+	cfg := LoadEnv()
+	if cfg.ConfigPath != "/host/shared/config.yaml" {
+		t.Fatalf("ConfigPath = %q", cfg.ConfigPath)
+	}
+	if cfg.MihomoConfigPath != "/container/config.yaml" {
+		t.Fatalf("MihomoConfigPath = %q", cfg.MihomoConfigPath)
+	}
+}
