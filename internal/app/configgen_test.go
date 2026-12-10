@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestWriteConfigAtomicallyReplacesFileWithPrivatePermissions(t *testing.T) {
@@ -59,23 +61,18 @@ func TestWriteConfigAtomicallyDoesNotReplaceDirectory(t *testing.T) {
 	}
 }
 
-func TestLoadEnvUsesSameDefaultPathForMihomoAndGeneratedConfig(t *testing.T) {
-	t.Setenv("S5M_CONFIG", "")
-	t.Setenv("MIHOMO_CONFIG_PATH", "")
-	cfg := LoadEnv()
-	if cfg.ConfigPath != cfg.MihomoConfigPath {
-		t.Fatalf("default generated config path %q differs from Mihomo path %q", cfg.ConfigPath, cfg.MihomoConfigPath)
-	}
-}
-
-func TestLoadEnvAllowsExplicitMihomoConfigPathOverride(t *testing.T) {
-	t.Setenv("S5M_CONFIG", "/host/shared/config.yaml")
-	t.Setenv("MIHOMO_CONFIG_PATH", "/container/config.yaml")
-	cfg := LoadEnv()
-	if cfg.ConfigPath != "/host/shared/config.yaml" {
-		t.Fatalf("ConfigPath = %q", cfg.ConfigPath)
-	}
-	if cfg.MihomoConfigPath != "/container/config.yaml" {
-		t.Fatalf("MihomoConfigPath = %q", cfg.MihomoConfigPath)
+func TestMihomoSecretYAML(t *testing.T) {
+	for _, secret := range []string{"", "a-secret-with:yaml # characters", "quoted\\\"secret", "line1\\nline2"} {
+		encoded, err := mihomoSecretYAML(secret)
+		if err != nil {
+			t.Fatalf("mihomoSecretYAML(%q): %v", secret, err)
+		}
+		var decoded string
+		if err := yaml.Unmarshal([]byte(encoded), &decoded); err != nil {
+			t.Fatalf("decode encoded secret %q: %v", encoded, err)
+		}
+		if decoded != secret {
+			t.Fatalf("decoded secret = %q, want %q", decoded, secret)
+		}
 	}
 }

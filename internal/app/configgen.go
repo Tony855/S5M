@@ -15,7 +15,7 @@ import (
 const baseTemplate = `mode: rule
 log-level: info
 external-controller: 127.0.0.1:8088
-secret: "change-this-secret"
+secret: __MIHOMO_SECRET__
 allow-lan: true
 find-process-mode: "off"
 tcp-concurrent: true
@@ -154,7 +154,12 @@ rulesYAML := "\n" + indent(string(rb), "    ")
 out := strings.Replace(baseTemplate, "__PROXIES__", proxiesYAML, 1)
 out = strings.Replace(out, "__RULES__", rulesYAML, 1)
 out = strings.Replace(out, "__TUN_ENABLE__", tunEnable, 1)
-return out, nil
+	secretYAML, err := mihomoSecretYAML(a.cfg.MihomoSecret)
+	if err != nil {
+		return "", fmt.Errorf("序列化 Mihomo API 密钥失败: %w", err)
+	}
+	out = strings.Replace(out, "__MIHOMO_SECRET__", secretYAML, 1)
+	return out, nil
 }
 
 func (a *App) writeConfigAtomically(yml string) error {
@@ -269,4 +274,12 @@ func (a *App) Rollback(version int) (*ConfigVersion, error) {
 		return cv, fmt.Errorf("配置已回滚，但 Mihomo 重载失败: %w", err)
 	}
 	return cv, nil
+}
+
+func mihomoSecretYAML(secret string) (string, error) {
+	encoded, err := yaml.Marshal(secret)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(encoded)), nil
 }
