@@ -108,10 +108,19 @@ func (a *App) validateProxy(p *Proxy) string {
 	if p.Mode == "" {
 		p.Mode = "proxy"
 	}
-	if p.Mode == "proxy" || p.Mode == "china" || p.Mode == "game" {
-		if p.Type == "" || p.Server == "" || p.Port <= 0 {
-			return "代理模式必须填写类型、服务器和端口"
+	switch p.Mode {
+	case "proxy", "china", "game":
+		if p.Type == "" || p.Server == "" {
+			return "代理模式必须填写类型和服务器"
 		}
+	case "direct", "reject":
+		// These modes do not emit a proxy entry, but the persisted port
+		// column still has a strict PostgreSQL range constraint.
+	default:
+		return "不支持的节点模式"
+	}
+	if p.Port < 1 || p.Port > 65535 {
+		return "端口必须在 1 到 65535 之间"
 	}
 	if p.SourceCIDR == "" {
 		p.SourceCIDR = "0.0.0.0/0"
